@@ -1,0 +1,47 @@
+#include <FastLED.h>
+
+// HELTEC HT-HC33 V1
+// WS2815 LED STRIP TEST
+
+#define LED_PIN     40
+#define NUM_LEDS    30
+#define LED_TYPE    WS2812B
+#define COLOR_ORDER GRB
+
+#define BRIGHTNESS  50
+
+CRGB leds[NUM_LEDS];
+
+void setup() {
+
+  Serial.begin(115200);
+
+  Serial.println("WS2815 LED Test Starting...");
+
+  FastLED.addLeds<LED_TYPE, LED_PIN, COLOR_ORDER>(
+    leds, NUM_LEDS
+  );
+
+  FastLED.setBrightness(BRIGHTNESS);
+
+  FastLED.clear(true);
+}
+
+void loop() {
+
+  // TURN LEDs ON (BLUE)
+  Serial.println("LEDs ON");
+
+  fill_solid(leds, NUM_LEDS, CRGB::Blue);
+
+  FastLED.show();
+
+  delay(1000);
+
+  // TURN LEDs OFF
+  Serial.println("LEDs OFF");
+
+  FastLED.clear(true);
+
+  delay(1000);
+}
