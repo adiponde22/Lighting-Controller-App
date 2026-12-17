@@ -2,10 +2,15 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <Adafruit_NeoPixel.h>
 
-// =====================================
-// HT-HC33 V1
-// =====================================
+// =====================================================
+// CAE LIGHTING - GLOBAL 6000
+// HT-HC33 V1.0 / ESP32-S3
+// WS2815 LED STRIP - 144 LEDs
+// =====================================================
+
+// ---------------- Wi-Fi ACCESS POINT -----------------
 
 const char* AP_SSID = "Global_6000_RGB";
 const char* AP_PASSWORD = "12345678";
@@ -17,331 +22,720 @@ IPAddress subnet(255, 255, 255, 0);
 WebServer server(80);
 DNSServer dnsServer;
 
+// ---------------- LED CONFIGURATION ------------------
+
+#define LED_PIN 40
+#define NUM_LEDS 144
+
+Adafruit_NeoPixel strip(
+  NUM_LEDS,
+  LED_PIN,
+  NEO_GRB + NEO_KHZ800
+);
+
+// Only the underglow strip is currently connected.
+#define RAILS_START       0
+#define RAILS_COUNT       0
+
+#define UNDERGLOW_START   0
+#define UNDERGLOW_COUNT   144
+
+#define LOGO_LEFT_START   0
+#define LOGO_LEFT_COUNT   0
+
+#define LOGO_RIGHT_START  0
+#define LOGO_RIGHT_COUNT  0
+
+// ---------------- LIGHTING STATE --------------------
+
 bool masterOn = true;
-int brightness = 40;
 
-bool railsOn = true;
-bool underglowOn = true;
-bool logoLeftOn = true;
-bool logoRightOn = true;
+bool zoneRails = true;
+bool zoneUnderglow = true;
+bool zoneLogoLeft = true;
+bool zoneLogoRight = true;
 
-String activeColor = "#0088ff";
-String activePreset = "CAE Blue";
+uint8_t brightness = 180;
 
-// =====================================
-// WEBPAGE
-// =====================================
+uint8_t currentRed = 0;
+uint8_t currentGreen = 136;
+uint8_t currentBlue = 255;
 
-const char webpage[] PROGMEM = R"rawliteral(
+// ---------------- COLOR HELPERS ---------------------
+
+uint32_t currentColor() {
+  return strip.Color(currentRed, currentGreen, currentBlue);
+}
+
+bool zoneEnabled(const char* zone) {
+  if (strcmp(zone, "rails") == 0) return zoneRails;
+  if (strcmp(zone, "underglow") == 0) return zoneUnderglow;
+  if (strcmp(zone, "logoLeft") == 0) return zoneLogoLeft;
+  if (strcmp(zone, "logoRight") == 0) return zoneLogoRight;
+
+  return false;
+}
+
+void setZoneState(const char* zone, bool enabled) {
+  if (strcmp(zone, "rails") == 0) zoneRails = enabled;
+  if (strcmp(zone, "underglow") == 0) zoneUnderglow = enabled;
+  if (strcmp(zone, "logoLeft") == 0) zoneLogoLeft = enabled;
+  if (strcmp(zone, "logoRight") == 0) zoneLogoRight = enabled;
+}
+
+void renderZone(
+  uint16_t start,
+  uint16_t count,
+  bool enabled
+) {
+  for (uint16_t i = start; i < start + count && i < NUM_LEDS; i++) {
+    if (masterOn && enabled) {
+      strip.setPixelColor(i, currentColor());
+    } else {
+      strip.setPixelColor(i, 0);
+    }
+  }
+}
+
+void updateLEDs() {
+  strip.setBrightness(brightness);
+
+  renderZone(RAILS_START, RAILS_COUNT, zoneRails);
+  renderZone(UNDERGLOW_START, UNDERGLOW_COUNT, zoneUnderglow);
+  renderZone(LOGO_LEFT_START, LOGO_LEFT_COUNT, zoneLogoLeft);
+  renderZone(LOGO_RIGHT_START, LOGO_RIGHT_COUNT, zoneLogoRight);
+
+  strip.show();
+}
+
+// ---------------- JSON STATUS -----------------------
+
+String statusJSON() {
+  String json = "{";
+
+  json += "\"masterOn\":";
+  json += masterOn ? "true" : "false";
+
+  json += ",\"brightness\":";
+  json += String(brightness);
+
+  json += ",\"color\":\"#";
+  char colorBuffer[7];
+  sprintf(
+    colorBuffer,
+    "%02X%02X%02X",
+    currentRed,
+    currentGreen,
+    currentBlue
+  );
+  json += colorBuffer;
+
+  json += "\",\"zones\":{";
+
+  json += "\"rails\":";
+  json += zoneRails ? "true" : "false";
+
+  json += ",\"underglow\":";
+  json += zoneUnderglow ? "true" : "false";
+
+  json += ",\"logoLeft\":";
+  json += zoneLogoLeft ? "true" : "false";
+
+  json += ",\"logoRight\":";
+  json += zoneLogoRight ? "true" : "false";
+
+  json += "}}";
+
+  return json;
+}
+
+// ---------------- WEB PAGE ---------------------------
+
+const char MAIN_page[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CAE Lighting Control</title>
+
+<title>CAE LIGHTING</title>
 
 <style>
-* { box-sizing:border-box; }
+* {
+  box-sizing: border-box;
+}
 
 body {
-  margin:0;
-  padding:20px;
-  background:#101923;
-  color:white;
-  font-family:Arial,sans-serif;
+  margin: 0;
+  padding: 20px;
+  background: #080c14;
+  color: white;
+  font-family: Arial, sans-serif;
 }
 
 .container {
-  max-width:600px;
-  margin:auto;
+  max-width: 480px;
+  margin: auto;
 }
 
-h1 { color:#54baff; }
+.header {
+  text-align: center;
+  padding: 20px 0;
+}
+
+.header h1 {
+  color: #168cff;
+  letter-spacing: 4px;
+  margin-bottom: 5px;
+}
+
+.header p {
+  color: #8492a6;
+  letter-spacing: 2px;
+  font-size: 12px;
+}
 
 .card {
-  background:#1b2a39;
-  padding:18px;
-  border-radius:12px;
-  margin:15px 0;
+  background: #111a29;
+  border: 1px solid #24344d;
+  border-radius: 14px;
+  padding: 18px;
+  margin-bottom: 15px;
+}
+
+h2 {
+  font-size: 15px;
+  color: #8dbfff;
+  margin-top: 0;
 }
 
 button {
-  border:0;
-  padding:12px 18px;
-  border-radius:8px;
-  background:#1768a8;
-  color:white;
-  font-weight:bold;
-  cursor:pointer;
-  margin:4px;
+  background: #1c2a40;
+  color: white;
+  border: 1px solid #354966;
+  padding: 13px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 14px;
 }
 
-button.off { background:#465363; }
+button.active {
+  background: #087ce5;
+  border-color: #168cff;
+}
 
-input[type=range] { width:100%; }
+button:active {
+  opacity: 0.7;
+}
+
+.master {
+  width: 100%;
+  font-size: 17px;
+  font-weight: bold;
+  padding: 17px;
+}
+
+.master.on {
+  background: #087ce5;
+}
+
+.master.off {
+  background: #5c2630;
+}
+
+.slider {
+  width: 100%;
+  accent-color: #168cff;
+}
+
+.value {
+  color: #168cff;
+  font-weight: bold;
+  float: right;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+
+.zones {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
 
 input[type=color] {
-  width:65px;
-  height:40px;
-  border:0;
-  background:none;
+  width: 65px;
+  height: 45px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 
-.row {
-  display:flex;
-  justify-content:space-between;
-  align-items:center;
-  margin:12px 0;
+.footer {
+  text-align: center;
+  color: #52627a;
+  font-size: 11px;
+  padding: 20px;
 }
-
-.status { color:#55d99b; }
 </style>
 </head>
 
 <body>
+
 <div class="container">
 
-<h1>CAE LIGHTING</h1>
-<p>GLOBAL 6000 | SIMULATOR CONTROL</p>
-<p class="status" id="status">Controller connected</p>
+  <div class="header">
+    <h1>CAE LIGHTING</h1>
+    <p>GLOBAL 6000 SIMULATOR</p>
+  </div>
 
-<div class="card">
-<h3>Master Lighting</h3>
-<button onclick="master(1)">MASTER ON</button>
-<button class="off" onclick="master(0)">MASTER OFF</button>
+  <div class="card">
+    <h2>MASTER CONTROL</h2>
+    <button id="masterButton"
+      class="master on"
+      onclick="toggleMaster()">
+      LIGHTING ON
+    </button>
+  </div>
 
-<div class="row">
-<span>Brightness</span>
-<strong id="brightnessValue">40%</strong>
-</div>
+  <div class="card">
+    <h2>BRIGHTNESS <span class="value" id="brightnessValue">180</span></h2>
+    <input class="slider"
+      id="brightness"
+      type="range"
+      min="0"
+      max="255"
+      value="180"
+      oninput="setBrightness(this.value)">
+  </div>
 
-<input type="range" min="0" max="100" value="40"
-oninput="brightness(this.value)">
-</div>
+  <div class="card">
+    <h2>LIGHTING PRESETS</h2>
 
-<div class="card">
-<h3>Lighting Presets</h3>
-<button onclick="preset('CAE Blue')">CAE Blue</button>
-<button onclick="preset('White')">White</button>
-<button onclick="preset('Night')">Night</button>
-<button onclick="preset('Showroom')">Showroom</button>
-<button onclick="preset('Demo')">Demo</button>
-</div>
+    <div class="presets">
+      <button onclick="setPreset('blue')">CAE BLUE</button>
+      <button onclick="setPreset('white')">WHITE</button>
+      <button onclick="setPreset('night')">NIGHT</button>
+      <button onclick="setPreset('showroom')">SHOWROOM</button>
+      <button onclick="setPreset('demo')">DEMO</button>
+    </div>
+  </div>
 
-<div class="card">
-<h3>Lighting Zones</h3>
+  <div class="card">
+    <h2>CUSTOM COLOR</h2>
 
-<div class="row">
-<span>Simulator Rails</span>
-<button onclick="zone('rails')">Toggle</button>
-</div>
+    <div class="color-row">
+      <input type="color"
+        id="colorPicker"
+        value="#0088ff"
+        onchange="setColor(this.value)">
 
-<div class="row">
-<span>Underglow</span>
-<button onclick="zone('underglow')">Toggle</button>
-</div>
+      <span id="colorLabel">#0088FF</span>
+    </div>
+  </div>
 
-<div class="row">
-<span>Left Logo Spotlight</span>
-<button onclick="zone('logoLeft')">Toggle</button>
-</div>
+  <div class="card">
+    <h2>LIGHTING ZONES</h2>
 
-<div class="row">
-<span>Right Logo Spotlight</span>
-<button onclick="zone('logoRight')">Toggle</button>
-</div>
-</div>
+    <div class="zones">
+      <button id="railsButton"
+        onclick="toggleZone('rails')">
+        RAILS ON
+      </button>
 
-<div class="card">
-<h3>Custom Color</h3>
-<input type="color" id="color" value="#0088ff"
-onchange="setColor(this.value)">
-</div>
+      <button id="underglowButton"
+        class="active"
+        onclick="toggleZone('underglow')">
+        UNDERGLOW ON
+      </button>
+
+      <button id="logoLeftButton"
+        onclick="toggleZone('logoLeft')">
+        LEFT LOGO ON
+      </button>
+
+      <button id="logoRightButton"
+        onclick="toggleZone('logoRight')">
+        RIGHT LOGO ON
+      </button>
+    </div>
+  </div>
+
+  <div class="footer">
+    CAE LIGHTING SYSTEM<br>
+    GLOBAL 6000
+  </div>
 
 </div>
 
 <script>
-async function command(url) {
-  try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error("Request failed");
-    document.getElementById("status").textContent =
-      "Controller connected";
-    return r.json();
-  } catch(e) {
-    document.getElementById("status").textContent =
-      "Controller communication error";
+
+let state = {
+  masterOn: true,
+  brightness: 180,
+  color: "#0088ff",
+  zones: {
+    rails: true,
+    underglow: true,
+    logoLeft: true,
+    logoRight: true
+  }
+};
+
+async function api(endpoint, data = {}) {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data)
+  });
+
+  if (!response.ok) {
+    throw new Error("Request failed");
+  }
+
+  return response.json();
+}
+
+function updateUI() {
+  const master = document.getElementById("masterButton");
+
+  master.textContent = state.masterOn
+    ? "LIGHTING ON"
+    : "LIGHTING OFF";
+
+  master.className = state.masterOn
+    ? "master on"
+    : "master off";
+
+  document.getElementById("brightness").value =
+    state.brightness;
+
+  document.getElementById("brightnessValue").textContent =
+    state.brightness;
+
+  document.getElementById("colorPicker").value =
+    state.color;
+
+  document.getElementById("colorLabel").textContent =
+    state.color.toUpperCase();
+
+  for (const zone in state.zones) {
+    const button = document.getElementById(zone + "Button");
+    const enabled = state.zones[zone];
+
+    const labels = {
+      rails: "RAILS",
+      underglow: "UNDERGLOW",
+      logoLeft: "LEFT LOGO",
+      logoRight: "RIGHT LOGO"
+    };
+
+    button.textContent =
+      labels[zone] + (enabled ? " ON" : " OFF");
+
+    button.classList.toggle("active", enabled);
   }
 }
 
-function master(v) {
-  command("/api/master?on=" + v);
+async function toggleMaster() {
+  state.masterOn = !state.masterOn;
+
+  updateUI();
+
+  try {
+    await api("/api/master", {
+      enabled: state.masterOn
+    });
+  } catch (error) {
+    console.error(error);
+  }
 }
 
-function brightness(v) {
+async function setBrightness(value) {
+  state.brightness = Number(value);
+
   document.getElementById("brightnessValue").textContent =
-    v + "%";
-  command("/api/brightness?value=" + v);
+    value;
+
+  try {
+    await api("/api/brightness", {
+      brightness: Number(value)
+    });
+  } catch (error) {
+    console.error(error);
+  }
 }
 
-function preset(v) {
-  command("/api/preset?name=" + encodeURIComponent(v));
+async function setColor(color) {
+  state.color = color.toLowerCase();
+
+  updateUI();
+
+  try {
+    await api("/api/color", {
+      color: color
+    });
+  } catch (error) {
+    console.error(error);
+  }
 }
 
-function zone(v) {
-  command("/api/zone?name=" + v);
+async function setPreset(preset) {
+  try {
+    const result = await api("/api/preset", {
+      preset: preset
+    });
+
+    applyState(result);
+  } catch (error) {
+    console.error(error);
+  }
 }
 
-function setColor(v) {
-  command("/api/color?hex=" +
-    encodeURIComponent(v));
+async function toggleZone(zone) {
+  state.zones[zone] = !state.zones[zone];
+
+  updateUI();
+
+  try {
+    const result = await api("/api/zone", {
+      zone: zone,
+      enabled: state.zones[zone]
+    });
+
+    applyState(result);
+  } catch (error) {
+    console.error(error);
+  }
 }
+
+function applyState(data) {
+  state = data;
+  updateUI();
+}
+
+async function loadStatus() {
+  try {
+    const response = await fetch("/api/status");
+    const data = await response.json();
+
+    applyState(data);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+window.onload = loadStatus;
+
 </script>
 
 </body>
 </html>
 )rawliteral";
 
-// =====================================
-// API HANDLERS
-// =====================================
+// ---------------- API HANDLERS ----------------------
 
-void sendOK() {
-  server.send(200, "application/json", "{\"ok\":true}");
+void sendStatus() {
+  server.send(200, "application/json", statusJSON());
 }
 
 void handleMaster() {
-  masterOn = server.arg("on").toInt() == 1;
+  if (server.hasArg("plain")) {
+    String body = server.arg("plain");
 
-  // TODO: Apply master state to LED hardware.
+    masterOn = body.indexOf("\"enabled\":true") >= 0;
+  }
 
-  sendOK();
+  updateLEDs();
+  sendStatus();
 }
 
 void handleBrightness() {
-  brightness = constrain(
-    server.arg("value").toInt(), 0, 100);
+  if (server.hasArg("plain")) {
+    String body = server.arg("plain");
 
-  // TODO: Apply brightness to LED hardware.
+    int index = body.indexOf("\"brightness\":");
 
-  sendOK();
+    if (index >= 0) {
+      int value = body.substring(index + 13).toInt();
+      brightness = constrain(value, 0, 255);
+    }
+  }
+
+  updateLEDs();
+  sendStatus();
 }
 
 void handleColor() {
-  String color = server.arg("hex");
+  if (server.hasArg("plain")) {
+    String body = server.arg("plain");
 
-  if (color.length() == 7 && color[0] == '#') {
-    activeColor = color;
+    int index = body.indexOf('#');
+
+    if (index >= 0 && body.length() >= index + 7) {
+      String hex = body.substring(index + 1, index + 7);
+
+      long color = strtol(hex.c_str(), NULL, 16);
+
+      currentRed = (color >> 16) & 0xFF;
+      currentGreen = (color >> 8) & 0xFF;
+      currentBlue = color & 0xFF;
+    }
   }
 
-  // TODO: Convert HEX to RGB and update LEDs.
-
-  sendOK();
+  updateLEDs();
+  sendStatus();
 }
 
 void handlePreset() {
-  activePreset = server.arg("name");
+  if (server.hasArg("plain")) {
+    String body = server.arg("plain");
 
-  // TODO: Apply preset to lighting engine.
+    if (body.indexOf("\"blue\"") >= 0) {
+      currentRed = 0;
+      currentGreen = 136;
+      currentBlue = 255;
+    }
+    else if (body.indexOf("\"white\"") >= 0) {
+      currentRed = 255;
+      currentGreen = 255;
+      currentBlue = 255;
+    }
+    else if (body.indexOf("\"night\"") >= 0) {
+      currentRed = 0;
+      currentGreen = 26;
+      currentBlue = 64;
+    }
+    else if (body.indexOf("\"showroom\"") >= 0) {
+      currentRed = 255;
+      currentGreen = 255;
+      currentBlue = 255;
+    }
+    else if (body.indexOf("\"demo\"") >= 0) {
+      currentRed = 0;
+      currentGreen = 255;
+      currentBlue = 255;
+    }
+  }
 
-  sendOK();
+  updateLEDs();
+  sendStatus();
 }
 
 void handleZone() {
-  String zone = server.arg("name");
+  if (server.hasArg("plain")) {
+    String body = server.arg("plain");
 
-  if (zone == "rails") railsOn = !railsOn;
-  if (zone == "underglow") underglowOn = !underglowOn;
-  if (zone == "logoLeft") logoLeftOn = !logoLeftOn;
-  if (zone == "logoRight") logoRightOn = !logoRightOn;
+    String zone = "";
 
-  // TODO: Apply zone state to hardware.
+    if (body.indexOf("\"rails\"") >= 0) {
+      zone = "rails";
+    }
+    else if (body.indexOf("\"underglow\"") >= 0) {
+      zone = "underglow";
+    }
+    else if (body.indexOf("\"logoLeft\"") >= 0) {
+      zone = "logoLeft";
+    }
+    else if (body.indexOf("\"logoRight\"") >= 0) {
+      zone = "logoRight";
+    }
 
-  sendOK();
+    bool enabled = body.indexOf("\"enabled\":true") >= 0;
+
+    if (zone.length() > 0) {
+      setZoneState(zone.c_str(), enabled);
+    }
+  }
+
+  updateLEDs();
+  sendStatus();
 }
 
-void handleStatus() {
-  String json = "{";
-  json += "\"master\":" + String(masterOn ? "true" : "false");
-  json += ",\"brightness\":" + String(brightness);
-  json += ",\"rails\":" + String(railsOn ? "true" : "false");
-  json += ",\"underglow\":" + String(underglowOn ? "true" : "false");
-  json += ",\"color\":\"" + activeColor + "\"";
-  json += "}";
+// ---------------- ROUTES ----------------------------
 
-  server.send(200, "application/json", json);
+void setupRoutes() {
+  server.on("/", HTTP_GET, []() {
+    server.send_P(200, "text/html", MAIN_page);
+  });
+
+  server.on("/api/status", HTTP_GET, sendStatus);
+
+  server.on("/api/master", HTTP_POST, handleMaster);
+  server.on("/api/brightness", HTTP_POST, handleBrightness);
+  server.on("/api/color", HTTP_POST, handleColor);
+  server.on("/api/preset", HTTP_POST, handlePreset);
+  server.on("/api/zone", HTTP_POST, handleZone);
+
+  server.onNotFound([]() {
+    server.send(404, "text/plain", "Not found");
+  });
 }
 
-// =====================================
-// SETUP
-// =====================================
+// ---------------- SETUP -----------------------------
 
 void setup() {
   Serial.begin(115200);
-  delay(1000);
+  delay(500);
 
   Serial.println();
-  Serial.println("CAE Lighting Controller");
+  Serial.println("================================");
+  Serial.println("CAE LIGHTING SYSTEM");
+  Serial.println("GLOBAL 6000");
+  Serial.println("================================");
+
+  strip.begin();
+  strip.setBrightness(brightness);
+  strip.clear();
+  strip.show();
 
   WiFi.mode(WIFI_AP);
 
   WiFi.softAPConfig(localIP, gateway, subnet);
 
-  bool started = WiFi.softAP(
+  bool apStarted = WiFi.softAP(
     AP_SSID,
-    AP_PASSWORD,
-    1,       // Channel
-    false,   // Broadcast SSID
-    8        // Maximum clients
+    AP_PASSWORD
   );
 
-  if (!started) {
-    Serial.println("Wi-Fi AP failed!");
-    return;
+  if (apStarted) {
+    Serial.println("Wi-Fi AP started");
+    Serial.print("SSID: ");
+    Serial.println(AP_SSID);
+
+    Serial.print("IP address: ");
+    Serial.println(WiFi.softAPIP());
+  } else {
+    Serial.println("Wi-Fi AP failed to start");
   }
 
-  Serial.print("AP IP: ");
-  Serial.println(WiFi.softAPIP());
+  dnsServer.start(
+    53,
+    "*",
+    localIP
+  );
 
-  // Captive portal DNS
-  dnsServer.start(53, "*", localIP);
-
-  // Webpage
-  server.on("/", HTTP_GET, []() {
-    server.send_P(200, "text/html", webpage);
-  });
-
-  // API
-  server.on("/api/master", HTTP_GET, handleMaster);
-  server.on("/api/brightness", HTTP_GET, handleBrightness);
-  server.on("/api/color", HTTP_GET, handleColor);
-  server.on("/api/preset", HTTP_GET, handlePreset);
-  server.on("/api/zone", HTTP_GET, handleZone);
-  server.on("/api/status", HTTP_GET, handleStatus);
-
-  // Common captive portal probes
-  server.on("/generate_204", HTTP_GET, []() {
-    server.sendHeader("Location", "http://192.168.4.1/");
-    server.send(302, "text/plain", "");
-  });
-
-  server.on("/hotspot-detect.html", HTTP_GET, []() {
-    server.send(200, "text/html", webpage);
-  });
-
-  server.onNotFound([]() {
-    server.sendHeader("Location", "http://192.168.4.1/");
-    server.send(302, "text/plain", "");
-  });
+  setupRoutes();
 
   server.begin();
 
   Serial.println("Web server started");
   Serial.println("Open http://192.168.4.1");
+
+  updateLEDs();
 }
 
-// =====================================
-// MAIN LOOP
-// =====================================
+// ---------------- MAIN LOOP -------------------------
 
 void loop() {
   dnsServer.processNextRequest();
